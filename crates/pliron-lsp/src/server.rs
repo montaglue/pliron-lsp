@@ -156,7 +156,8 @@ pub struct Server {
     /// Does the client support snippets in completions?
     snippet_support: bool,
     /// IR files of the workspace that are not open (for symbols across
-    /// files), and the channel the initial scan reports on.
+    /// files), and the channel the initial scan reports on (`never()` once
+    /// the scan is done).
     ws_files: HashMap<Url, Document>,
     ws_rx: Receiver<Vec<(Url, Document)>>,
 }
@@ -412,14 +413,18 @@ impl Server {
                         self.on_job_event(ev);
                     }
                 }
-                recv(self.ws_rx) -> files => {
-                    if let Ok(files) = files {
+                recv(self.ws_rx) -> files => match files {
+                    Ok(files) => {
                         for (uri, doc) in files {
                             self.ws_files.insert(uri, doc);
                         }
                         self.refresh_code_lenses();
                     }
-                }
+                    // The scan thread reports once and exits; a disconnected
+                    // channel is always ready, so stop selecting on it or the
+                    // loop never waits again.
+                    Err(_) => self.ws_rx = crossbeam_channel::never(),
+                },
                 default(timeout) => {}
             }
             self.flush_due();
