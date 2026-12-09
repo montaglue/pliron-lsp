@@ -9,7 +9,8 @@ license.workspace = true
 # NOTE: this crate's sources are embedded into generated dialect bundles,
 # so it must only depend on pliron, pliron-lsp-protocol, serde_json and
 # (with `hooks`) pliron-lsp-api; the bundle generator writes its manifest.
-# It requires pliron-lsp's instrumented pliron (`pliron::lsp`).
+# It requires pliron-lsp's instrumented pliron (`pliron::lsp`), or with
+# `pliron_listener` a pliron that reports parse events (`ParseListener`).
 [dependencies]
 pliron.workspace = true
 pliron-lsp-protocol.workspace = true
@@ -26,6 +27,10 @@ pliron_0_17 = []
 pliron_0_18 = []
 pliron_0_19 = []
 pliron_0_20 = []
+# pliron reports parse events through `parse::ParseListener` (set by
+# generated bundles): no instrumentation patch, the engine recovers from
+# parse errors itself. Hooks need pliron-lsp-api's `listener` feature.
+pliron_listener = []
 
 [dev-dependencies]
 pliron-llvm.workspace = true

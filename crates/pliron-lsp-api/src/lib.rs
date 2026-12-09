@@ -605,7 +605,7 @@ macro_rules! pass {
     };
 }
 
-#[cfg(feature = "engine")]
+#[cfg(all(feature = "engine", not(feature = "listener")))]
 #[macro_export]
 macro_rules! keyword {
     ($lit:expr) => {
@@ -613,11 +613,57 @@ macro_rules! keyword {
     };
 }
 
-#[cfg(feature = "engine")]
+#[cfg(all(feature = "engine", not(feature = "listener")))]
 #[macro_export]
 macro_rules! token {
     ($kind:ident, $parser:expr) => {
         ::pliron::lsp::token($crate::TokenKind::$kind.as_str(), $parser)
+    };
+}
+
+// A pliron with `ParseListener` records literals itself; tokens are kept
+// in the parser state for the engine.
+#[cfg(feature = "listener")]
+#[macro_export]
+macro_rules! keyword {
+    ($lit:expr) => {
+        ::pliron::irfmt::parsers::literal($lit)
+    };
+}
+
+#[cfg(feature = "listener")]
+#[macro_export]
+macro_rules! token {
+    ($kind:ident, $parser:expr) => {
+        ::pliron::combine::Parser::map_input(
+            ::pliron::irfmt::parsers::spanned($parser),
+            |(output, span), state_stream: &mut ::pliron::parsable::StateStream<'_>| {
+                let key =
+                    <::pliron::identifier::Identifier as ::core::convert::TryFrom<&str>>::try_from(
+                        $crate::__private::TOKENS_KEY,
+                    );
+                if let ::core::result::Result::Ok(key) = key {
+                    let aux = &mut state_stream.state.aux_data;
+                    if !aux.contains_key(&key) {
+                        aux.insert(
+                            key.clone(),
+                            ::pliron::alloc::boxed::Box::new($crate::__private::Tokens::default()),
+                        );
+                    }
+                    if let ::core::option::Option::Some(tokens) = aux
+                        .get_mut(&key)
+                        .and_then(|t| (**t).downcast_mut::<$crate::__private::Tokens>())
+                    {
+                        tokens.push(
+                            $crate::TokenKind::$kind.as_str(),
+                            (span.start.line, span.start.column),
+                            (span.end.line, span.end.column),
+                        );
+                    }
+                }
+                output
+            },
+        )
     };
 }
 
@@ -682,6 +728,23 @@ pub mod __private {
         r: Result<(), E>,
     ) -> Result<(), alloc::string::String> {
         r.map_err(|e| alloc::format!("{e}"))
+    }
+
+    /// The key of [`Tokens`] in pliron's parser state (`State::aux_data`).
+    #[cfg(feature = "listener")]
+    pub const TOKENS_KEY: &str = "pliron_lsp_api_tokens";
+
+    /// What [`token!`](crate::token) marked during a parse: (kind, [start
+    /// line, start column, end line, end column]).
+    #[cfg(feature = "listener")]
+    #[derive(Default)]
+    pub struct Tokens(pub alloc::vec::Vec<(&'static str, [i32; 4])>);
+
+    #[cfg(feature = "listener")]
+    impl Tokens {
+        pub fn push(&mut self, kind: &'static str, start: (i32, i32), end: (i32, i32)) {
+            self.0.push((kind, [start.0, start.1, end.0, end.1]));
+        }
     }
 
     #[cfg(feature = "engine")]

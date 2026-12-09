@@ -59,5 +59,22 @@ pass unchanged.
 | `src/irfmt/outlined.rs` | When recording, keep parsed locations instead of `@[...]` locations from the outlined section. |
 | pliron-derive (substitution, see above) | Format literals parse via `pliron::lsp::keyword` (recorded as keywords). |
 
-The patch is written to be upstreamable behind a cargo feature; once pliron
-ships it, bundles can simply enable that feature instead of patching.
+## plirons with `ParseListener`
+
+A pliron that reports parse events itself (`parsable::ParseListener`,
+[pliron#324](https://github.com/pliron-org/pliron/pull/324)) needs no
+patch. pliron-lsp recognises it from its sources (not its version), copies
+it unchanged, and builds the engine with its `pliron_listener` feature
+(and pliron-lsp-api with `listener`). The engine then:
+
+- converts pliron's events to the ones recorded by the patch (name spans
+  from a name's start and length, uses of forward references pointed at
+  their definitions);
+- recovers from errors on the text (`crates/pliron-lsp-engine/src/recover.rs`):
+  the failed statement becomes a placeholder operation (`lsp.x`) with the
+  same result names, a missing `;` is inserted, unclosed regions are closed;
+  every edit keeps every line and column, and the document is parsed again;
+- keeps parsed locations by setting them from the events after parsing.
+
+`pliron_lsp_api::token!` stores its tokens in the parser state
+(`State::aux_data`), as pliron has no event for them.

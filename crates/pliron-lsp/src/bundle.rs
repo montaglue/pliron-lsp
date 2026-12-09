@@ -8,7 +8,8 @@
 //! 2. writes a small package under `<target>/pliron-lsp/bundle/` that
 //!    depends on exactly those crates (same sources, versions and resolved
 //!    features as the project), vendors the engine and patches pliron with
-//!    pliron-lsp's instrumented copy;
+//!    pliron-lsp's instrumented copy (a pliron that reports parse events
+//!    through `ParseListener` is copied as it is);
 //! 3. builds it with the project's own toolchain into a separate target
 //!    directory, and runs the result as the project's engine.
 
@@ -44,6 +45,25 @@ pub fn supported_versions() -> Vec<&'static str> {
     let mut v: Vec<&str> = embedded::PATCHES.iter().map(|(v, ..)| *v).collect();
     v.dedup();
     v
+}
+
+/// Does the pliron in `dir` report parse events (`parsable::ParseListener`)?
+/// Then it needs no instrumentation.
+pub fn has_parse_listener(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("src/parsable.rs"))
+        .is_ok_and(|s| s.contains("pub trait ParseListener"))
+}
+
+/// The newest version line pliron-lsp knows.
+fn newest_version_line() -> &'static str {
+    let key = |v: &&str| {
+        let mut p = v.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
+        (p.next(), p.next())
+    };
+    supported_versions()
+        .into_iter()
+        .max_by_key(key)
+        .expect("no instrumentation patches")
 }
 
 /// Strings whose presence marks a crate as defining pliron entities.
@@ -146,8 +166,12 @@ pub enum PlironSource {
 pub struct Selection {
     pub pliron_version: String,
     pub pliron: PlironSource,
-    /// The version line of the instrumentation patch.
-    pub patch_version: &'static str,
+    /// The pliron version line: of the instrumentation patch, or (with
+    /// `listener`) the line whose engine code fits.
+    pub version_line: &'static str,
+    /// pliron reports parse events itself (`parsable::ParseListener`): it
+    /// is not instrumented, and the engine recovers from parse errors.
+    pub listener: bool,
     pub dialects: Vec<DialectCrate>,
     /// The project's `pliron-lsp-api`, if a dialect uses it: the engine
     /// then runs the dialects' hooks.
@@ -365,19 +389,25 @@ pub fn select(meta: &Metadata) -> Result<Selection, NoBundle> {
         return Err(NoBundle::NotPliron);
     }
 
-    let Some((patch_version, _)) = patch_for(&pliron.version) else {
-        return Err(NoBundle::Unsupported(format!(
-            "pliron {} is not supported (pliron-lsp instruments pliron {})",
-            pliron.version,
-            supported_versions().join(", ")
-        )));
-    };
     let pliron_dir = pliron
         .manifest_path
         .parent()
         .unwrap()
         .as_std_path()
         .to_path_buf();
+    let listener = has_parse_listener(&pliron_dir);
+    let version_line = match patch_for(&pliron.version) {
+        Some((line, _)) => line,
+        // Newer than the patches, but it needs none.
+        None if listener => newest_version_line(),
+        None => {
+            return Err(NoBundle::Unsupported(format!(
+                "pliron {} is not supported (pliron-lsp instruments pliron {})",
+                pliron.version,
+                supported_versions().join(", ")
+            )));
+        }
+    };
     let source = if is_crates_io(pliron) {
         // The pliron-derive that pliron actually uses (not necessarily of
         // the same version).
@@ -431,7 +461,8 @@ pub fn select(meta: &Metadata) -> Result<Selection, NoBundle> {
     Ok(Selection {
         pliron_version: pliron.version.to_string(),
         pliron: source,
-        patch_version,
+        version_line,
+        listener,
         dialects,
         api,
     })
@@ -517,8 +548,13 @@ fn pliron_key(sel: &Selection) -> anyhow::Result<String> {
         } => format!("{}\0{}", pliron_dir.display(), derive_dir.display()),
         PlironSource::Git { root, .. } => root.display().to_string(),
     };
+    let instrumentation = if sel.listener {
+        "parse listener"
+    } else {
+        DERIVE_KEYWORD_PARSER
+    };
     let hash =
-        pliron_lsp_protocol::text_hash(&[source.as_str(), patch, DERIVE_KEYWORD_PARSER].join("\0"));
+        pliron_lsp_protocol::text_hash(&[source.as_str(), patch, instrumentation].join("\0"));
     Ok(format!("pliron-{}-{hash:016x}", sel.pliron_version))
 }
 
@@ -798,25 +834,31 @@ fn engine_manifest(sel: &Selection, protocol: &Path) -> String {
             format!("{{ git = {}{r} }}", toml_str(url))
         }
     };
-    let cfg = format!("pliron_{}", sel.patch_version.replace('.', "_"));
+    let cfg = format!("pliron_{}", sel.version_line.replace('.', "_"));
     // All version features exist; the project's is on.
     let versions: String = supported_versions()
         .iter()
         .map(|v| format!("pliron_{} = []\n", v.replace('.', "_")))
         .collect();
+    let listener = if sel.listener {
+        ", \"pliron_listener\""
+    } else {
+        ""
+    };
     // The project's own pliron-lsp-api, with its hooks turned on.
     let (api, hooks) = match &sel.api {
         Some(spec) => (
             format!(
-                "pliron-lsp-api = {{ {}, features = [\"engine\"], optional = true }}\n",
-                spec_fields(spec).join(", ")
+                "pliron-lsp-api = {{ {}, features = [\"engine\"{}], optional = true }}\n",
+                spec_fields(spec).join(", "),
+                if sel.listener { ", \"listener\"" } else { "" }
             ),
             ", \"hooks\"",
         ),
         None => (String::new(), ""),
     };
     format!(
-        "[package]\nname = \"pliron-lsp-engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\npliron = {pliron}\npliron-lsp-protocol = {{ path = {} }}\nserde_json = \"1\"\n{api}\n[features]\ndefault = [\"{cfg}\"{hooks}]\n{versions}hooks = [{}]\n",
+        "[package]\nname = \"pliron-lsp-engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\npliron = {pliron}\npliron-lsp-protocol = {{ path = {} }}\nserde_json = \"1\"\n{api}\n[features]\ndefault = [\"{cfg}\"{listener}{hooks}]\n{versions}pliron_listener = []\nhooks = [{}]\n",
         toml_path(protocol),
         if sel.api.is_some() {
             "\"dep:pliron-lsp-api\""
@@ -867,13 +909,17 @@ fn pliron_src(sel: &Selection) -> &Path {
 
 /// The instrumentation patch for the project's pliron and the files it
 /// produces: the first of its version line's patches that applies (later
-/// ones follow changes on pliron's development branch).
+/// ones follow changes on pliron's development branch). A pliron with
+/// `ParseListener` needs none.
 fn instrument_pliron(sel: &Selection) -> anyhow::Result<(&'static str, Vec<(String, String)>)> {
+    if sel.listener {
+        return Ok(("", Vec::new()));
+    }
     let src = pliron_src(sel);
     let mut errors = Vec::new();
     for (_, name, diff) in embedded::PATCHES
         .iter()
-        .filter(|(v, ..)| *v == sel.patch_version)
+        .filter(|(v, ..)| *v == sel.version_line)
     {
         match crate::patcher::apply_in_memory(diff, |p| {
             Ok(std::fs::read_to_string(src.join(p)).ok())
@@ -922,7 +968,9 @@ fn vendor_pliron(sel: &Selection, dest: &Path) -> anyhow::Result<()> {
     for (p, text) in patched {
         files.insert(out_pliron.join(p), text.into_bytes());
     }
-    instrument_derive(&derive_src.join("src"), &out_derive.join("src"), &mut files)?;
+    if !sel.listener {
+        instrument_derive(&derive_src.join("src"), &out_derive.join("src"), &mut files)?;
+    }
     if matches!(sel.pliron, PlironSource::Registry { .. }) {
         for (src, out) in [(&pliron_src, &out_pliron), (&derive_src, &out_derive)] {
             let cleaned = clean_manifest(&std::fs::read_to_string(src.join("Cargo.toml"))?);
@@ -1385,7 +1433,8 @@ mod tests {
                 derive_dir: "/d".into(),
                 derive_version: "0.18.0".into(),
             },
-            patch_version: "0.18",
+            version_line: "0.18",
+            listener: false,
             dialects: vec![
                 DialectCrate {
                     name: "my-dialect".into(),
@@ -1554,7 +1603,8 @@ mod tests {
                 reference: Some(("rev".into(), "e23ff9f".into())),
                 root: "/r".into(),
             },
-            patch_version: "0.17",
+            version_line: "0.17",
+            listener: false,
             dialects: vec![],
             api: None,
         };
@@ -1578,6 +1628,44 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("default = [\"pliron_0_17\"]"), "{e}");
+        assert!(e.parse::<toml::Table>().is_ok(), "{e}");
+    }
+
+    #[test]
+    fn parse_listener_pliron() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        let parsable = dir.path().join("src/parsable.rs");
+        std::fs::write(&parsable, "pub struct State;\n").unwrap();
+        assert!(!has_parse_listener(dir.path()));
+        std::fs::write(&parsable, "pub trait ParseListener {\n}\n").unwrap();
+        assert!(has_parse_listener(dir.path()));
+
+        let sel = Selection {
+            pliron_version: "0.21.0".into(),
+            pliron: PlironSource::Git {
+                url: "https://github.com/pliron-org/pliron".into(),
+                reference: None,
+                root: dir.path().into(),
+            },
+            version_line: newest_version_line(),
+            listener: true,
+            dialects: vec![],
+            api: Some(DepSpec::Registry {
+                version: "0.1.0".into(),
+            }),
+        };
+        // Nothing to patch.
+        assert!(instrument_pliron(&sel).unwrap().1.is_empty());
+        let e = engine_manifest(&sel, Path::new("/c/protocol"));
+        let line = format!("pliron_{}", newest_version_line().replace('.', "_"));
+        assert!(
+            e.contains(&format!(
+                "default = [\"{line}\", \"pliron_listener\", \"hooks\"]"
+            )),
+            "{e}"
+        );
+        assert!(e.contains("features = [\"engine\", \"listener\"]"), "{e}");
         assert!(e.parse::<toml::Table>().is_ok(), "{e}");
     }
 }

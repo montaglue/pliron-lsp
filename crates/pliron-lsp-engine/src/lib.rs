@@ -1,7 +1,8 @@
 //! The pliron-lsp dialect engine.
 //!
-//! An engine is a native binary that links (instrumented) pliron plus a set
-//! of dialect crates, and serves analysis requests from the `pliron-lsp`
+//! An engine is a native binary that links pliron (instrumented, unless it
+//! reports parse events itself) plus a set of dialect crates, and serves
+//! analysis requests from the `pliron-lsp`
 //! frontend over stdin/stdout (see `pliron-lsp-protocol`). Every dialect
 //! linked into the binary registers itself when a `Context` is created, so
 //! an engine binary is just:
@@ -20,6 +21,8 @@ mod analyze;
 mod hooks;
 mod passes;
 mod probe;
+mod record;
+mod recover;
 mod roundtrip;
 
 use std::io::{BufRead, Write};

@@ -15,8 +15,12 @@ linkme = { version = "0.3", optional = true }
 
 [features]
 # Internal: enabled by the engine that pliron-lsp builds for a project.
-# Requires pliron-lsp's instrumented pliron. Do not enable it yourself.
+# Requires pliron-lsp's instrumented pliron (or, with `listener`, a pliron
+# with `ParseListener`). Do not enable it yourself.
 engine = ["dep:linkme"]
+# Internal: with `engine`, for a pliron that reports parse events through
+# `ParseListener` (no instrumentation patch).
+listener = ["engine"]
 
 [dev-dependencies]
 pliron.workspace = true

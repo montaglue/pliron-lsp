@@ -15,10 +15,10 @@ use pliron::combine::stream::position::SourcePosition;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 // pliron 0.20 made `loc`/`set_loc` inherent methods.
+use crate::record::{Event, RecordOptions, parse_recorded};
 #[cfg(not(feature = "pliron_0_20"))]
 use pliron::location::Located;
 use pliron::location::Location;
-use pliron::lsp::{Event, RecordOptions, parse_recorded};
 use pliron::operation::Operation;
 use pliron::printable::Printable;
 use pliron::r#type::Typed;

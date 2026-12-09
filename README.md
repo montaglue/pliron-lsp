@@ -105,6 +105,15 @@ It also recovers from errors at `;`, block headers and `}`. Positions
 therefore come from the real parsers, not from a re-implemented grammar,
 including for user-defined syntax.
 
+A pliron that reports these parse events itself (`parsable::ParseListener`,
+[pliron#324](https://github.com/pliron-org/pliron/pull/324)) is not
+patched: the bundle uses the project's pliron as it is. pliron stops at the
+first parse error there, so the engine recovers on the text instead: it
+replaces the statement that failed with a placeholder operation of the same
+length and result names (or inserts the missing `;`, closes the region, …)
+and parses again, until the document parses. The errors, spans and model are
+the same as with the patch.
+
 **Engines run out of process.** A dialect parser that panics, loops or
 crashes cannot take the editor down. The engine is restarted, the text that
 caused the problem is not retried, and the syntax layer keeps answering.
