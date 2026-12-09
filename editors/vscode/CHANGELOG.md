@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4
+
+- Fixed the language server keeping a CPU core at 100% while idle: once
+  the initial workspace scan had finished, its main loop never waited
+  again.
+- Supports plirons that report parse events themselves (`ParseListener`,
+  pliron-org/pliron#324) without patching them: the engine uses the
+  project's pliron as it is and recovers from parse errors on the text,
+  with the same diagnostics and positions as before. Such plirons get
+  project engines even when they are newer than the versions pliron-lsp
+  instruments.
+
 ## 0.1.3
 
 - Fixed engines failing to start with "duplicate #[distributed_slice] with
